@@ -1,4 +1,5 @@
 # yt-timestamps
+[![Sponsor](https://img.shields.io/badge/Sponsor-KastamonuAyisi-ff69b4?logo=github&style=flat-square)](https://github.com/sponsors/KastamonuAyisi) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 Extract chapter timestamps from a YouTube video description and turn them into a clean, sorted table of contents.
 

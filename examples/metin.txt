@@ -1,0 +1,10 @@
+Bu videoda Rust ile bir komut satiri araci yaziyoruz.
+
+Bolumler:
+0:00 Giris
+1:12 - Neden Rust?
+03:45 Kurulum ve ilk proje
+12:34 Bolum adi
+1:02:03 Uzun bolum: saatlik zaman damgasi
+Ilgili linkler:
+https://example.com

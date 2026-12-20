@@ -1,0 +1,19 @@
+[package]
+name = "yt-timestamps"
+version = "0.1.0"
+edition = "2021"
+description = "Extract and sort chapter timestamps from a YouTube video description (offline, std-only)"
+license = "MIT"
+readme = "README.md"
+keywords = ["youtube", "timestamps", "chapters", "cli"]
+categories = ["command-line-utilities"]
+
+[[bin]]
+name = "yt-timestamps"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 2
+strip = true

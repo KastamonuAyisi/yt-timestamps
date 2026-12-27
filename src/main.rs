@@ -227,6 +227,8 @@ fn extract_video_id(input: &str) -> Option<String> {
     if is_valid(s) {
         return Some(s.to_string());
     }
+    // A URL fragment cannot supply path segments or query parameters.
+    let s = s.split_once('#').map_or(s, |(url, _)| url);
     // Drop scheme, then host, then path/query.
     let after_scheme = s.split("://").nth(1).unwrap_or(s);
     let (host, path) = match after_scheme.find('/') {
@@ -659,6 +661,46 @@ bizi takip edin
                 "input: {}",
                 input
             );
+        }
+    }
+
+    #[test]
+    fn extracts_video_ids_before_url_fragment() {
+        let id = "AbCdEfG_1-2";
+        for input in [
+            "https://www.youtube.com/watch?v=AbCdEfG_1-2#t=30",
+            "https://youtube.com/watch?v=AbCdEfG_1-2&t=2#t=30",
+            "https://youtu.be/AbCdEfG_1-2#t=30",
+            "https://youtu.be/AbCdEfG_1-2?si=share#t=30",
+            "https://www.youtube.com/shorts/AbCdEfG_1-2#comments",
+            "https://www.youtube.com/embed/AbCdEfG_1-2#start=10",
+            "https://www.youtube.com/live/AbCdEfG_1-2#t=30",
+            "https://youtube.com/v/AbCdEfG_1-2#t=30",
+            "https://youtube-nocookie.com/embed/AbCdEfG_1-2#t=30",
+            "youtu.be/AbCdEfG_1-2#t=30",
+            "https://youtu.be/AbCdEfG_1-2#",
+            "AbCdEfG_1-2",
+        ] {
+            assert_eq!(extract_video_id(input).as_deref(), Some(id), "valid input: {input}");
+        }
+    }
+
+    #[test]
+    fn rejects_video_ids_from_url_fragments() {
+        for input in [
+            "https://youtube.com/watch#fragment?v=AbCdEfG_1-2",
+            "https://youtube.com/watch?feature=share#t=12&v=AbCdEfG_1-2",
+            "https://youtube.com/watch#?v=AbCdEfG_1-2",
+            "https://youtube.com/watch?v=short#&v=AbCdEfG_1-2",
+            "https://youtube.com/watch?v=AbCdEfG_1-#2",
+            "https://youtu.be/#AbCdEfG_1-2",
+            "https://youtu.be/short#AbCdEfG_1-2",
+            "https://youtu.be/AbCdEfG_1-2X#t=30",
+            "https://youtube.com.evil.invalid/watch?v=AbCdEfG_1-2#t=30",
+            "https://youtube.com@evil.invalid/watch?v=AbCdEfG_1-2#t=30",
+            "AbCdEfG_1-2#t=30",
+        ] {
+            assert_eq!(extract_video_id(input), None, "invalid input: {input}");
         }
     }
 

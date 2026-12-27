@@ -421,6 +421,14 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
             _ => (arg, None),
         };
+        if inline.is_some()
+            && matches!(
+                name,
+                "--help" | "--version" | "--no-sort" | "--sort" | "--no-dedupe" | "--dedupe"
+            )
+        {
+            return Err(format!("{}: '{}' does not take a value", PROG, name));
+        }
         let take_value = |i: &mut usize, flag: &str| -> Result<String, String> {
             if let Some(v) = inline.clone() {
                 return Ok(v);
@@ -732,6 +740,68 @@ bizi takip edin
             parse_args(&["--help".to_string()]),
             Ok(Command::Help)
         ));
+    }
+
+    #[test]
+    fn rejects_inline_values_for_valueless_flags() {
+        for flag in [
+            "--no-sort",
+            "--sort",
+            "--no-dedupe",
+            "--dedupe",
+            "--help",
+            "--version",
+        ] {
+            for value in ["false", "0", "true", "unexpected", ""] {
+                let arg = format!("{flag}={value}");
+                let error = match parse_args(&[arg.clone()]) {
+                    Err(error) => error,
+                    Ok(_) => panic!("accepted invalid valueless option: {arg}"),
+                };
+                assert!(error.contains("does not take a value"), "{arg}: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn preserves_bare_flags_and_inline_value_options() {
+        for arg in ["--help", "-h"] {
+            assert!(matches!(parse_args(&[arg.to_string()]), Ok(Command::Help)));
+        }
+        for arg in ["--version", "-V"] {
+            assert!(matches!(
+                parse_args(&[arg.to_string()]),
+                Ok(Command::Version)
+            ));
+        }
+
+        let args = [
+            "--no-sort",
+            "--no-dedupe",
+            "--format=json",
+            "--url=https://www.youtube.com/watch?v=AbCdEfG_1-2",
+            "description=notes.txt",
+        ]
+        .map(str::to_string);
+        let Ok(Command::Run(opts)) = parse_args(&args) else {
+            panic!("expected Run");
+        };
+        assert!(!opts.sort);
+        assert!(!opts.dedupe);
+        assert_eq!(opts.format, Format::Json);
+        assert_eq!(
+            opts.url.as_deref(),
+            Some("https://www.youtube.com/watch?v=AbCdEfG_1-2")
+        );
+        assert_eq!(opts.input.as_deref(), Some("description=notes.txt"));
+
+        let args = ["--no-sort", "--sort", "--no-dedupe", "--dedupe", "-"].map(str::to_string);
+        let Ok(Command::Run(opts)) = parse_args(&args) else {
+            panic!("expected Run");
+        };
+        assert!(opts.sort);
+        assert!(opts.dedupe);
+        assert_eq!(opts.input.as_deref(), Some("-"));
     }
 
     #[test]

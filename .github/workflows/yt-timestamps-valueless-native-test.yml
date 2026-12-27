@@ -1,0 +1,172 @@
+name: yt-timestamps valueless CLI flags native regression (test only)
+on:
+  push:
+    branches: ['test/yt-timestamps-valueless-native-20261227']
+    paths: ['.github/workflows/yt-timestamps-valueless-native-test.yml']
+permissions:
+  contents: read
+concurrency:
+  group: yt-timestamps-valueless-native-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    if: github.repository == 'KastamonuAyisi/yt-timestamps' && github.ref == 'refs/heads/test/yt-timestamps-valueless-native-20261227' && github.run_attempt == 1 && github.event.repository.private == false
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      SOURCE_SHA: 'd8fcd7c18dca9af16e785fa96c313c38e6e27743'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_BUILD_JOBS: '1'
+      CARGO_TERM_COLOR: never
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Diagnose and verify exact source and test-only scope
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib, os, pathlib, subprocess
+
+          def git(*args):
+              result = subprocess.run(['git', *args], capture_output=True)
+              if result.returncode:
+                  raise RuntimeError(f'git {args!r} exit={result.returncode} stdout={result.stdout!r} stderr={result.stderr!r}')
+              return result.stdout
+
+          def expect(label, actual, expected):
+              print(f'{label}: expected={expected!r}; actual={actual!r}', flush=True)
+              if actual != expected:
+                  raise AssertionError(label)
+
+          def oid(data):
+              return hashlib.sha1(b'blob ' + str(len(data)).encode('ascii') + b'\0' + data).hexdigest()
+
+          source = os.environ['SOURCE_SHA']
+          head = os.environ['GITHUB_SHA']
+          parent_line = git('rev-list', '--parents', '-n', '1', 'HEAD')
+          print(f'Raw HEAD/parent output: {parent_line!r}', flush=True)
+          expect('exact workflow head and sole source parent', parent_line.decode('ascii').split(), [head, source])
+          changed = git('diff', '--name-only', '-z', 'HEAD^', 'HEAD')
+          expect('sole test workflow path, NUL-delimited', changed, b'.github/workflows/yt-timestamps-valueless-native-test.yml\0')
+          for key in ('core.autocrlf', 'core.eol'):
+              result = subprocess.run(['git', 'config', '--get', key], capture_output=True)
+              print(f'{key}: exit={result.returncode}; value={result.stdout!r}', flush=True)
+              if result.returncode not in (0, 1):
+                  raise AssertionError(f'cannot read {key}')
+          expected_blobs = {
+              'src/main.rs': '5e1eef5b85316fafb5158cf32bff3977312c72cf',
+              'README.md': 'd7177394f94eac19a44e98c2373d092a4a205f60',
+              'Cargo.toml': 'ba7bc75a9780a591ba7413cce413b57ac9d2ee16',
+              'Cargo.lock': 'fba3bed7789f123b0f18bd0de85f5d23285d0488',
+          }
+          root = pathlib.Path.cwd().resolve()
+          for name, wanted in expected_blobs.items():
+              stored = git('rev-parse', f'{source}:{name}').decode('ascii').strip()
+              head_blob = git('rev-parse', f'HEAD:{name}').decode('ascii').strip()
+              expect(f'{name} source tree blob', stored, wanted)
+              expect(f'{name} workflow tree blob', head_blob, wanted)
+              data = git('cat-file', 'blob', stored)
+              expect(f'{name} exported bytes blob', oid(data), wanted)
+              path = root / name
+              if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(root):
+                  raise AssertionError(f'unexpected checkout path: {name}')
+              before = path.read_bytes()
+              print(f'{name} checkout before: blob={oid(before)}, bytes={len(before)}, CRLF={before.count(bytes([13,10]))}', flush=True)
+              # Exact bytes from the authenticated Git object; no text-mode pipe or eol filter.
+              if before != data:
+                  path.write_bytes(data)
+              expect(f'{name} raw file after normalization', oid(path.read_bytes()), wanted)
+              expect(f'{name} independent raw git hash', git('hash-object', '--no-filters', name).decode('ascii').strip(), wanted)
+          result = subprocess.run(['git', 'diff', '--exit-code'], capture_output=True)
+          print(f'Tracked working tree diff: expected exit=0; actual={result.returncode}; stdout={result.stdout!r}; stderr={result.stderr!r}', flush=True)
+          expect('clean tracked diff', result.returncode, 0)
+          PY
+      - name: Pinned native Rust toolchain (hosted runner only)
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal
+          rustc +1.100.1 -vV
+          cargo +1.100.1 -vV
+          python --version
+      - name: Full native Rust tests and CLI build
+        run: |
+          set -euo pipefail
+          cargo +1.100.1 test --locked --offline -- --test-threads=1 2>&1 | tee native-tests.log
+          grep -Fq 'test result: ok. 11 passed; 0 failed; 0 ignored;' native-tests.log
+          cargo +1.100.1 build --locked --offline
+      - name: Verify valueless flag CLI cases
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os, pathlib, subprocess, tempfile
+
+          exe = pathlib.Path('target/debug/yt-timestamps' + ('.exe' if os.name == 'nt' else '')).resolve()
+          assert exe.is_file(), f'No native executable: {exe}'
+          description = '2:00 - B\n0:00 - A\n2:00 - C\n'
+          def run(args):
+              return subprocess.run([str(exe), *args], input=description, capture_output=True,
+                                    text=True, encoding='utf-8', timeout=10)
+          flags = ['--no-sort', '--sort', '--no-dedupe', '--dedupe', '--help', '--version']
+          values = ['false', '0', 'true', 'unexpected', '']
+          assert len(flags) * len(values) == 30
+          for flag in flags:
+              for value in values:
+                  arg = f'{flag}={value}'
+                  result = run([arg, '-'])
+                  assert result.returncode == 2 and not result.stdout and 'does not take a value' in result.stderr, (arg, result.returncode, result.stdout, result.stderr)
+                  print(f'REJECT {arg!r}: exit 2, no output')
+
+          def expect(args, expected, label):
+              result = run(args)
+              assert result.returncode == 0 and result.stdout == expected and not result.stderr, (label, result.returncode, result.stdout, result.stderr)
+              print(f'ACCEPT {label}: exact output')
+          expect(['--format=urls', '--no-sort', '-'], '02:00  B\n00:00  A\n', 'no-sort')
+          expect(['--format=urls', '--no-sort', '--sort', '-'], '00:00  A\n02:00  B\n', 'sort last')
+          expect(['--format=urls', '--no-dedupe', '-'], '00:00  A\n02:00  B\n02:00  C\n', 'no-dedupe')
+          expect(['--format=urls', '--no-dedupe', '--dedupe', '-'], '00:00  A\n02:00  B\n', 'dedupe last')
+          for flag in ['--help', '-h']:
+              result = run([flag])
+              assert result.returncode == 0 and 'USAGE:' in result.stdout and not result.stderr, (flag, result.returncode, result.stdout, result.stderr)
+              print(f'ACCEPT {flag}: help')
+          for flag in ['--version', '-V']:
+              expect([flag], 'yt-timestamps 0.1.0\n', flag)
+          links = 'https://youtu.be/AbCdEfG_1-2?t=0 A\nhttps://youtu.be/AbCdEfG_1-2?t=120 B\n'
+          expect(['--url=https://www.youtube.com/watch?v=AbCdEfG_1-2', '--format=urls', '-'], links, 'inline URL/format')
+          expect(['--url', 'https://www.youtube.com/watch?v=AbCdEfG_1-2', '--format', 'urls', '-'], links, 'separate URL/format')
+          with tempfile.TemporaryDirectory(prefix='yt-valueless-ci-') as directory:
+              file = pathlib.Path(directory) / 'description=notes.txt'
+              file.write_text(description, encoding='utf-8')
+              expect(['--format=urls', str(file)], '00:00  A\n02:00  B\n', 'positional file with equals')
+          PY
+          python - <<'PY'
+          import hashlib, pathlib, subprocess
+          expected = {
+              'src/main.rs': '5e1eef5b85316fafb5158cf32bff3977312c72cf',
+              'README.md': 'd7177394f94eac19a44e98c2373d092a4a205f60',
+              'Cargo.toml': 'ba7bc75a9780a591ba7413cce413b57ac9d2ee16',
+              'Cargo.lock': 'fba3bed7789f123b0f18bd0de85f5d23285d0488',
+          }
+          for name, wanted in expected.items():
+              data = pathlib.Path(name).read_bytes()
+              actual = hashlib.sha1(b'blob ' + str(len(data)).encode('ascii') + b'\0' + data).hexdigest()
+              git_actual = subprocess.check_output(['git', 'hash-object', '--no-filters', name]).decode('ascii').strip()
+              print(f'Post-test {name}: expected={wanted}; actual={actual}; git={git_actual}', flush=True)
+              if actual != wanted or git_actual != wanted:
+                  raise AssertionError(name)
+          result = subprocess.run(['git', 'diff', '--exit-code'], capture_output=True)
+          print(f'Post-test tracked diff: expected exit=0; actual={result.returncode}; stdout={result.stdout!r}; stderr={result.stderr!r}', flush=True)
+          if result.returncode != 0:
+              raise AssertionError('post-test clean tracked diff')
+          PY
+          echo 'Native suite: 11/11; offline CLI 30 rejected and 11 valid controls verified against exact source.' >> "$GITHUB_STEP_SUMMARY"

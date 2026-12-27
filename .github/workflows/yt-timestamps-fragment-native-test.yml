@@ -1,0 +1,108 @@
+name: yt-timestamps URL fragment native regression (test only)
+on:
+  push:
+    branches: ['test/yt-timestamps-fragment-native-20261227']
+    paths: ['.github/workflows/yt-timestamps-fragment-native-test.yml']
+permissions:
+  contents: read
+concurrency:
+  group: yt-timestamps-fragment-native-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    if: github.repository == 'KastamonuAyisi/yt-timestamps' && github.ref == 'refs/heads/test/yt-timestamps-fragment-native-20261227' && github.run_attempt == 1 && github.event.repository.private == false
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      SOURCE_SHA: 'ab50e61dcd83718d114a226fdad3a1fc0c874c33'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_BUILD_JOBS: '1'
+      CARGO_TERM_COLOR: never
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact source and test-only scope
+        run: |
+          set -euo pipefail
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/yt-timestamps-fragment-native-test.yml'
+          git -c core.autocrlf=false -c core.eol=lf checkout-index --force -- src/main.rs README.md Cargo.toml Cargo.lock
+          test "$(git hash-object --no-filters src/main.rs)" = 482282eff61fb9a4be3806afeb9bd8526bfa5af6
+          test "$(git hash-object --no-filters README.md)" = d7177394f94eac19a44e98c2373d092a4a205f60
+          test "$(git hash-object --no-filters Cargo.toml)" = ba7bc75a9780a591ba7413cce413b57ac9d2ee16
+          test "$(git hash-object --no-filters Cargo.lock)" = fba3bed7789f123b0f18bd0de85f5d23285d0488
+          git diff --exit-code
+      - name: Pinned native Rust toolchain (hosted runner only)
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal
+          rustc +1.100.1 -vV
+          cargo +1.100.1 -vV
+          python --version
+      - name: Full native Rust tests and CLI build
+        run: |
+          set -euo pipefail
+          cargo +1.100.1 test --locked --offline -- --test-threads=1 2>&1 | tee native-tests.log
+          grep -Fq 'test result: ok. 11 passed; 0 failed; 0 ignored;' native-tests.log
+          cargo +1.100.1 build --locked --offline
+      - name: Verify offline URL fragment CLI cases
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os, pathlib, subprocess
+
+          exe = pathlib.Path('target/debug/yt-timestamps' + ('.exe' if os.name == 'nt' else '')).resolve()
+          assert exe.is_file(), f'No native executable: {exe}'
+          valid = [
+              'https://www.youtube.com/watch?v=AbCdEfG_1-2#t=30',
+              'https://youtube.com/watch?v=AbCdEfG_1-2&t=2#t=30',
+              'https://youtu.be/AbCdEfG_1-2#t=30', 'https://youtu.be/AbCdEfG_1-2?si=share#t=30',
+              'https://www.youtube.com/shorts/AbCdEfG_1-2#comments',
+              'https://www.youtube.com/embed/AbCdEfG_1-2#start=10',
+              'https://www.youtube.com/live/AbCdEfG_1-2#t=30',
+              'https://youtube.com/v/AbCdEfG_1-2#t=30',
+              'https://youtube-nocookie.com/embed/AbCdEfG_1-2#t=30',
+              'youtu.be/AbCdEfG_1-2#t=30', 'https://youtu.be/AbCdEfG_1-2#', 'AbCdEfG_1-2',
+          ]
+          bad = [
+              'https://youtube.com/watch#fragment?v=AbCdEfG_1-2',
+              'https://youtube.com/watch?feature=share#t=12&v=AbCdEfG_1-2',
+              'https://youtube.com/watch#?v=AbCdEfG_1-2',
+              'https://youtube.com/watch?v=short#&v=AbCdEfG_1-2',
+              'https://youtube.com/watch?v=AbCdEfG_1-#2', 'https://youtu.be/#AbCdEfG_1-2',
+              'https://youtu.be/short#AbCdEfG_1-2', 'https://youtu.be/AbCdEfG_1-2X#t=30',
+              'https://youtube.com.evil.invalid/watch?v=AbCdEfG_1-2#t=30',
+              'https://youtube.com@evil.invalid/watch?v=AbCdEfG_1-2#t=30', 'AbCdEfG_1-2#t=30',
+          ]
+          assert len(valid) == 12 and len(bad) == 11
+          description = '0:00 Intro\n2:10 Setup\n'
+          expected = 'https://youtu.be/AbCdEfG_1-2?t=0 Intro\nhttps://youtu.be/AbCdEfG_1-2?t=130 Setup\n'
+          def run(url):
+              return subprocess.run([str(exe), '--url', url, '--format', 'urls', '-'], input=description,
+                                    capture_output=True, text=True, encoding='utf-8', timeout=10)
+          for url in valid:
+              result = run(url)
+              assert result.returncode == 0 and result.stdout == expected and not result.stderr, (url, result.returncode, result.stdout, result.stderr)
+              print(f'ACCEPT {url!r}: exact offline chapter URLs')
+          for url in bad:
+              result = run(url)
+              assert result.returncode == 2 and not result.stdout and 'could not find a video id' in result.stderr, (url, result.returncode, result.stdout, result.stderr)
+              print(f'REJECT {url!r}: exit 2, no links')
+          PY
+          test "$(git hash-object --no-filters src/main.rs)" = 482282eff61fb9a4be3806afeb9bd8526bfa5af6
+          test "$(git hash-object --no-filters README.md)" = d7177394f94eac19a44e98c2373d092a4a205f60
+          test "$(git hash-object --no-filters Cargo.toml)" = ba7bc75a9780a591ba7413cce413b57ac9d2ee16
+          test "$(git hash-object --no-filters Cargo.lock)" = fba3bed7789f123b0f18bd0de85f5d23285d0488
+          git diff --exit-code
+          echo 'Native suite: 11/11; offline CLI 12 accepted and 11 rejected cases verified against exact source.' >> "$GITHUB_STEP_SUMMARY"
